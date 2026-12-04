@@ -1,0 +1,12 @@
+[Unit]
+Description=todo board
+After=network.target
+
+[Service]
+EnvironmentFile=%h/.config/todo/env
+ExecStart=/usr/bin/env python3 %h/todo/server.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

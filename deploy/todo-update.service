@@ -1,0 +1,6 @@
+[Unit]
+Description=todo: pull main and restart if it changed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash %h/todo/deploy/update.sh
