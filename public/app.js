@@ -252,7 +252,7 @@ function filters() {
   return h('nav', {class: 'filters', 'aria-label': 'Filters'},
     chip(`all ${o.length}`, !f.project && !f.quick && !f.agent && !f.overdue, () => Object.assign(f, {project: null, quick: false, agent: false, overdue: false})),
     Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([p, n]) => chip(`${p} ${n}`, f.project === p, () => { f.project = f.project === p ? null : p; }, projColor(p))),
-    chip(`quick ${o.filter(c => c.effort && c.effort <= 15).length}`, f.quick, () => { f.quick = !f.quick; }),
+    o.some(c => c.effort && c.effort <= 15) || f.quick ? chip(`quick ${o.filter(c => c.effort && c.effort <= 15).length}`, f.quick, () => { f.quick = !f.quick; }) : null,
     o.some(c => c.source === 'agent') ? chip(`agent ${o.filter(c => c.source === 'agent').length}`, f.agent, () => { f.agent = !f.agent; }) : null,
     stats().overdue ? chip(`overdue ${stats().overdue}`, f.overdue, () => { f.overdue = !f.overdue; }) : null);
 }
