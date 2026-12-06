@@ -21,7 +21,7 @@ function h(tag, a, ...kids) {
     else if (k in el && typeof v !== 'string') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
   return el;
 }
 const $ = (s, r = document) => r.querySelector(s);
@@ -199,7 +199,7 @@ function metaRow(c, colId) {
   if (colId === 'waiting' && c.waiting_on) kids.push(h('span', {class: 'k', text: 'on: ' + c.waiting_on}));
   let right = null;
   if (colId === 'inbox') { const a = daysSince(c.created); if (a >= 3) right = h('span', {class: 'k r', text: `${a}d`, style: a >= 14 ? {color: 'var(--warm)'} : null}); }
-  if (colId === 'today') right = h('span', {class: 'k r', text: `day ${daysSince(c.moved) + 1}`});
+  if (colId === 'today' && daysSince(c.moved) >= 1) right = h('span', {class: 'k r', text: `day ${daysSince(c.moved) + 1}`});
   if (colId === 'waiting' && daysSince(c.moved) >= 1) { const a = daysSince(c.moved); right = h('span', {class: 'k r', text: `${a}d`, style: a >= 10 ? {color: 'var(--red)'} : null}); }
   if (colId === 'done' && c.done_at) right = h('span', {class: 'k r', text: WD[new Date(c.done_at).getDay()]});
   kids.push(right);
@@ -232,8 +232,9 @@ function topBar() {
     h('h1', {text: 'todo'}),
     h('div', {class: 'cmd'}, input),
     h('div', {class: 'parse k', id: 'parse'}),
-    h('button', {class: 'help', type: 'button', text: '?', 'aria-label': 'Keys and account', onclick: help}));
+    helpBtn());
 }
+const helpBtn = () => h('button', {class: 'help', type: 'button', 'aria-label': 'Keys and account', onclick: help}, h('span', {text: '?'}));
 function renderParse(v) {
   const el = $('#parse'); if (!el) return;
   el.replaceChildren();
@@ -273,7 +274,8 @@ function boardView() {
     }
     return sec;
   });
-  return h('main', {class: 'board'}, cols);
+  const w = {inbox: 1.15, week: 1.15, today: 1.15, waiting: .8, done: .8};
+  return h('main', {class: 'board', style: {gridTemplateColumns: S.board.columns.map(c => `minmax(180px, ${w[c.id] || 1}fr)`).join(' ')}}, cols);
 }
 function help() {
   const keys = [['⌘K or n', 'add'], ['/', 'search'], ['j k', 'select'], ['← →', 'other column'], ['h l', 'move card'], ['t w i z x', 'today, week, inbox, waiting, done'], ['e', 'edit'], ['⌫', 'drop'], ['u', 'undo']];
@@ -328,20 +330,28 @@ function rowEl(c, colId) {
   const overdue = c.due && daysUntil(c.due) < 0 && colId !== 'done';
   let right = dueTag(c);
   if (!right && c.source === 'agent') right = h('span', {class: 'p', text: 'agent', style: {color: 'var(--mint)', background: 'var(--mintbg)'}});
-  if (!right && colId === 'inbox') { const a = daysSince(c.created); if (a >= 7) right = h('span', {class: 'k', text: `${a}d`, style: a >= 14 ? {color: 'var(--warm)'} : null}); }
+  if (!right && colId === 'waiting') { const a = daysSince(c.moved); if (a >= 1) right = h('span', {class: 'k', text: `${a}d`, style: a >= 10 ? {color: 'var(--red)'} : null}); }
+  if (!right && colId === 'inbox') { const a = daysSince(c.created); if (a >= 3) right = h('span', {class: 'k', text: `${a}d`, style: a >= 14 ? {color: 'var(--warm)'} : null}); }
   if (!right && c.effort) right = h('span', {class: 'k', text: '~' + effortTxt(c.effort)});
   return h('button', {class: `row${colId === 'waiting' ? ' wait' : ''}${colId === 'done' ? ' done' : ''}${overdue ? ' overdue' : ''}`, type: 'button', onclick: () => edit(c.id)},
     h('span', {class: 'dot', style: {background: c.project ? projColor(c.project) : 'transparent'}}), h('span', {class: 't', text: c.title}), right);
 }
 function dock() {
-  const input = h('input', {id: 'cmdm', placeholder: 'Add a card', autocomplete: 'off', enterkeyhint: 'done',
-    onkeydown: async e => { if (e.key === 'Enter' && await addCard(e.target.value)) e.target.value = ''; }});
   const recent = [...new Set(S.board.cards.slice().sort((a, b) => b.updated.localeCompare(a.updated)).map(c => c.project).filter(Boolean))].slice(0, 2);
   const tokens = ['@today', '@week', '!tom', ...recent.map(p => '#' + p), '~15m'];
-  return h('div', {class: 'dock'},
-    h('div', {class: 'chips'}, tokens.map(t => h('button', {class: 'ch', type: 'button', text: t, onpointerdown: e => e.preventDefault(),
-      onclick: () => { const v = input.value.trim(); input.value = (v ? v + ' ' : '') + t + ' '; input.focus(); }}))),
-    h('label', {for: 'cmdm', class: 'hide', text: 'New card'}), input);
+  const words = () => input.value.trim().split(/\s+/).filter(Boolean);
+  const sync = () => { const ws = words(); chips.querySelectorAll('.ch').forEach(b => b.classList.toggle('on', ws.includes(b.textContent))); };
+  const toggle = tok => {
+    let ws = words();
+    if (ws.includes(tok)) ws = ws.filter(w => w !== tok);
+    else { ws = ws.filter(w => w[0] !== tok[0]); ws.push(tok); }  // one column, one date, one project, one effort
+    input.value = ws.length ? ws.join(' ') + ' ' : '';
+    sync(); input.focus();
+  };
+  const input = h('input', {id: 'cmdm', placeholder: 'Add a card', autocomplete: 'off', enterkeyhint: 'done', oninput: () => sync(),
+    onkeydown: async e => { if (e.key === 'Enter' && await addCard(e.target.value)) { e.target.value = ''; sync(); chips.scrollLeft = 0; } }});
+  const chips = h('div', {class: 'chips'}, tokens.map(t => h('button', {class: 'ch', type: 'button', text: t, onpointerdown: e => e.preventDefault(), onclick: () => toggle(t)})));
+  return h('div', {class: 'dock'}, chips, h('label', {for: 'cmdm', class: 'hide', text: 'New card'}), input);
 }
 
 // ---------- editor
@@ -350,7 +360,9 @@ function edit(id) {
   S.editing = id; S.sel = id;
   const save = fields => patch(id, fields, false);
   const field = (label, el) => h('label', {}, h('span', {class: 'k', text: label}), el);
-  const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Column'}, S.board.columns.map(col =>
+  const colOrder = ['today', 'week', 'inbox', 'waiting', 'done'];
+  const cols = [...S.board.columns].sort((a, b) => (colOrder.indexOf(a.id) + 1 || 99) - (colOrder.indexOf(b.id) + 1 || 99));
+  const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Column'}, cols.map(col =>
     h('button', {type: 'button', class: c.column === col.id ? 'on' : '', text: col.name, onclick: async () => { await patch(id, {column: col.id}); close(); }})));
   const cl = h('div', {class: 'grp'});
   const drawList = () => {
@@ -368,7 +380,7 @@ function edit(id) {
       field('Project', h('input', {value: c.project || '', list: 'projects', placeholder: 'none', onchange: e => save({project: e.target.value.trim().toLowerCase() || null})})),
       field('Due', h('input', {type: 'date', value: c.due || '', onchange: e => save({due: e.target.value || null})})),
       field('Effort', h('input', {value: c.effort ? effortTxt(c.effort) : '', placeholder: '15m, 2h', onchange: e => save({effort: parseEffort(e.target.value) || null})})),
-      field('Waiting on', h('input', {value: c.waiting_on || '', placeholder: 'who', onchange: e => save({waiting_on: e.target.value || null})}))),
+      c.column === 'waiting' ? field('Waiting on', h('input', {value: c.waiting_on || '', placeholder: 'who', onchange: e => save({waiting_on: e.target.value || null})})) : null),
     field('Note', h('textarea', {value: c.note || '', onchange: e => save({note: e.target.value || null})})),
     field('Checklist', cl),
     h('datalist', {id: 'projects'}, Object.keys(S.board.projects || {}).map(p => h('option', {value: p}))),
@@ -376,7 +388,7 @@ function edit(id) {
       h('div', {style: {display: 'flex', gap: '8px'}},
         h('button', {class: 'btn', type: 'button', text: 'Drop', title: 'Hide without deleting', onclick: async () => { await patch(id, {column: 'dropped'}); close(); }}),
         h('button', {class: 'btn danger', type: 'button', text: 'Delete', onclick: async () => { if (confirm('Delete this card for good?')) { await api('DELETE', `/api/cards/${id}`); S.board.cards = S.board.cards.filter(x => x.id !== id); close(); } }})),
-      h('button', {class: 'btn pri', type: 'button', text: 'Done', onclick: close})));
+      h('button', {class: 'btn pri', type: 'button', text: 'Close', onclick: close})));
   const scrim = h('div', {class: 'scrim', onclick: e => { if (e.target === scrim) close(); }, onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}, sheet);
   document.body.append(scrim);
   if (!mq.matches) sheet.querySelector('.ttl').focus();
@@ -404,7 +416,8 @@ function dragStart(e, id) {
     const cards = [...col.querySelectorAll(':scope > .c[data-id]')].filter(x => x.dataset.id !== id);
     const before = cards.find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
     before ? col.insertBefore(ph, before) : col.insertBefore(ph, col.querySelector(':scope > .slot, :scope > .sub') || null);
-    target = {col: col.dataset.col, before: before?.dataset.id || null, after: (before ? before.previousElementSibling : ph.previousElementSibling)?.dataset?.id || null};
+    const bi = before ? cards.indexOf(before) : cards.length;
+    target = {col: col.dataset.col, before: before?.dataset.id || null, after: cards[bi - 1]?.dataset.id || null};
   };
   const up = () => {
     removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
@@ -512,7 +525,8 @@ function render() {
     return renderBody();
   }
   app.dataset.mode = mq.matches ? 'm' : 'd';
-  app.replaceChildren(...(mq.matches ? [h('div', {class: 'mhead'}, topBar(), filters()), listView(), dock()] : [topBar(), filters(), boardView()]));
+  requestAnimationFrame(() => { const m = $('.mhead'); if (m) document.documentElement.style.setProperty('--mh', m.offsetHeight + 'px'); });
+  app.replaceChildren(...(mq.matches ? [h('div', {class: 'mhead'}, filters(), helpBtn()), listView(), dock()] : [topBar(), filters(), boardView()]));
 }
 mq.addEventListener('change', () => { $('#app').dataset.mode = ''; render(); });
 addEventListener('focus', refresh);
