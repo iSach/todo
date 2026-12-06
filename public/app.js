@@ -252,10 +252,10 @@ function filters() {
   const chip = (label, on, fn, dot) => h('button', {class: `f${on ? ' on' : ''}`, type: 'button', onclick: () => { fn(); renderBody(); }}, dot ? h('span', {class: 'dot', style: {background: dot}}) : null, label);
   return h('nav', {class: 'filters', 'aria-label': 'Filters'},
     chip(`all ${o.length}`, !f.project && !f.quick && !f.agent && !f.overdue, () => Object.assign(f, {project: null, quick: false, agent: false, overdue: false})),
+    stats().overdue ? chip(`overdue ${stats().overdue}`, f.overdue, () => { f.overdue = !f.overdue; }) : null,
     Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([p, n]) => chip(`${p} ${n}`, f.project === p, () => { f.project = f.project === p ? null : p; }, projColor(p))),
     o.some(c => c.effort && c.effort <= 15) || f.quick ? chip(`quick ${o.filter(c => c.effort && c.effort <= 15).length}`, f.quick, () => { f.quick = !f.quick; }) : null,
-    o.some(c => c.source === 'agent') ? chip(`agent ${o.filter(c => c.source === 'agent').length}`, f.agent, () => { f.agent = !f.agent; }) : null,
-    stats().overdue ? chip(`overdue ${stats().overdue}`, f.overdue, () => { f.overdue = !f.overdue; }) : null);
+    o.some(c => c.source === 'agent') ? chip(`agent ${o.filter(c => c.source === 'agent').length}`, f.agent, () => { f.agent = !f.agent; }) : null);
 }
 
 // ---------- desktop board
@@ -287,7 +287,7 @@ function help() {
       h('button', {class: 'btn', type: 'button', text: 'Sign out', onclick: async () => { await api('POST', '/api/auth/logout', {}).catch(() => {}); close(); S.auth = {registered: true, signed_in: false}; S.board = null; render(); }})));
   const scrim = h('div', {class: 'scrim', onclick: e => { if (e.target === scrim) close(); }, onkeydown: e => { if (e.key === 'Escape') close(); }}, sheet);
   document.body.append(scrim);
-  sheet.querySelector('button').focus();
+  sheet.tabIndex = -1; sheet.focus();
 }
 
 // ---------- phone list
@@ -321,7 +321,7 @@ function listView() {
     const shown = all || xs.length <= PREVIEW + 1 ? xs : xs.slice(0, PREVIEW);
     shown.forEach(c => g.append(rowEl(c, id)));
     if (shown.length < xs.length) g.append(h('button', {class: 'more', type: 'button', onclick: () => { S.more[id + ':all'] = true; renderBody(); }}, `Show ${xs.length - shown.length} more`));
-    else if (all && xs.length > PREVIEW + 1) g.append(h('button', {class: 'more', type: 'button', onclick: () => { S.more[id + ':all'] = false; renderBody(); g.scrollIntoView({block: 'start'}); }}, 'Show less'));
+    else if (all && xs.length > PREVIEW + 1) g.append(h('button', {class: 'more', type: 'button', onclick: () => { S.more[id + ':all'] = false; renderBody(); $(`.list section[aria-label="${CSS.escape(col.name)}"]`)?.scrollIntoView({block: 'start'}); }}, 'Show less'));
     return g;
   });
   return h('main', {class: 'list'}, groups);
@@ -363,7 +363,7 @@ function edit(id) {
   const colOrder = ['today', 'week', 'inbox', 'waiting', 'done'];
   const cols = [...S.board.columns].sort((a, b) => (colOrder.indexOf(a.id) + 1 || 99) - (colOrder.indexOf(b.id) + 1 || 99));
   const seg = h('div', {class: 'seg', role: 'group', 'aria-label': 'Column'}, cols.map(col =>
-    h('button', {type: 'button', class: c.column === col.id ? 'on' : '', text: col.name, onclick: async () => { await patch(id, {column: col.id}); close(); }})));
+    h('button', {type: 'button', class: c.column === col.id ? 'on' : '', text: mq.matches && col.id === 'week' ? 'Week' : col.name, onclick: async () => { await patch(id, {column: col.id}); close(); }})));
   const cl = h('div', {class: 'grp'});
   const drawList = () => {
     cl.replaceChildren(...(c.checklist || []).map((it, i) => h('div', {class: 'cl'},
@@ -378,8 +378,8 @@ function edit(id) {
     seg,
     h('div', {class: 'grid2'},
       field('Project', h('input', {value: c.project || '', list: 'projects', placeholder: 'none', onchange: e => save({project: e.target.value.trim().toLowerCase() || null})})),
-      field('Due', h('input', {type: 'date', value: c.due || '', onchange: e => save({due: e.target.value || null})})),
       field('Effort', h('input', {value: c.effort ? effortTxt(c.effort) : '', placeholder: '15m, 2h', onchange: e => save({effort: parseEffort(e.target.value) || null})})),
+      field('Due', h('input', {type: 'date', value: c.due || '', onchange: e => save({due: e.target.value || null})})),
       c.column === 'waiting' ? field('Waiting on', h('input', {value: c.waiting_on || '', placeholder: 'who', onchange: e => save({waiting_on: e.target.value || null})})) : null),
     field('Note', h('textarea', {value: c.note || '', onchange: e => save({note: e.target.value || null})})),
     field('Checklist', cl),
