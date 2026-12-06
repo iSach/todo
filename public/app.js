@@ -2,7 +2,7 @@
 // todo — one file, no framework. Server: server.py. Data: GET/POST/PATCH /api.
 
 const LS = {get(k){try{return localStorage.getItem(k)}catch{return null}}, set(k,v){try{localStorage.setItem(k,v)}catch{}}, del(k){try{localStorage.removeItem(k)}catch{}}};
-const S = {token: LS.get('todo.token'), board: null, rev: null, sel: null, editing: null, more: {}, filter: {project: null, quick: false, agent: false, overdue: false, q: ''}, undo: null, drag: null};
+const S = {auth: null, board: null, rev: null, sel: null, editing: null, more: {}, filter: {project: null, quick: false, agent: false, overdue: false, q: ''}, undo: null, drag: null};
 const mq = matchMedia('(max-width:759px)');
 const DAY = 864e5;
 const WD = ['sun','mon','tue','wed','thu','fri','sat'];
@@ -84,18 +84,18 @@ function findCol(x) {
 
 // ---------- api
 async function api(method, path, body) {
-  const headers = {Authorization: `Bearer ${S.token}`};
+  const headers = {'X-Todo': '1'};
   if (body) headers['Content-Type'] = 'application/json';
   if (method === 'GET' && S.rev != null) headers['If-None-Match'] = `"${S.rev}"`;
   const r = await fetch(path, {method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store'});
-  if (r.status === 401) { LS.del('todo.token'); S.token = null; render(); throw new Error('signed out'); }
+  if (r.status === 401 && !path.startsWith('/api/auth')) { S.auth = {registered: true, signed_in: false}; S.board = null; render(); throw new Error('signed out'); }
   if (r.status === 304) return null;
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(data.error || r.statusText); e.status = r.status; throw e; }
   return data;
 }
 async function refresh() {
-  if (!S.token || S.drag || S.editing) return;
+  if (!S.auth?.signed_in || S.drag || S.editing) return;
   try {
     const b = await api('GET', '/api/board');
     if (b) { S.board = b; S.rev = b.rev; render(); }
@@ -193,14 +193,14 @@ function metaRow(c, colId) {
   if (c.project) kids.push(tag(c.project, projColor(c.project)));
   if (c.source === 'agent') kids.push(h('span', {class: 'p', text: 'agent', style: {color: 'var(--mint)', background: 'var(--mintbg)'}}));
   kids.push(dueTag(c));
-  if (c.effort && colId !== 'done') kids.push(h('span', {class: 'k', text: (c.effort <= 15 ? '⚡ ' : '') + '~' + effortTxt(c.effort)}));
+  if (c.effort && colId !== 'done') kids.push(h('span', {class: 'k', text: '~' + effortTxt(c.effort)}));
   const cl = c.checklist || [];
-  if (cl.length) kids.push(h('span', {class: 'k', text: `☑ ${cl.filter(i => i.done).length}/${cl.length}`}));
+  if (cl.length) kids.push(h('span', {class: 'k', text: `${cl.filter(i => i.done).length}/${cl.length}`}));
   if (colId === 'waiting' && c.waiting_on) kids.push(h('span', {class: 'k', text: 'on: ' + c.waiting_on}));
   let right = null;
   if (colId === 'inbox') { const a = daysSince(c.created); if (a >= 3) right = h('span', {class: 'k r', text: `${a}d`, style: a >= 14 ? {color: 'var(--warm)'} : null}); }
   if (colId === 'today') right = h('span', {class: 'k r', text: `day ${daysSince(c.moved) + 1}`});
-  if (colId === 'waiting' && daysSince(c.moved) >= 1) { const a = daysSince(c.moved); right = h('span', {class: 'k r', text: a >= 10 ? `${a}d · nudge?` : `${a}d`, style: a >= 10 ? {color: 'var(--red)'} : null}); }
+  if (colId === 'waiting' && daysSince(c.moved) >= 1) { const a = daysSince(c.moved); right = h('span', {class: 'k r', text: `${a}d`, style: a >= 10 ? {color: 'var(--red)'} : null}); }
   if (colId === 'done' && c.done_at) right = h('span', {class: 'k r', text: WD[new Date(c.done_at).getDay()]});
   kids.push(right);
   const real = kids.filter(Boolean);
@@ -222,8 +222,7 @@ function cardEl(c, colId) {
 
 // ---------- top bar & filters (shared)
 function topBar() {
-  const st = stats();
-  const input = h('input', {id: 'cmd', placeholder: 'new card…  @today !mon #project ~15m   ·   / to search', autocomplete: 'off', spellcheck: false,
+  const input = h('input', {id: 'cmd', placeholder: 'Add a card', autocomplete: 'off', spellcheck: false,
     oninput: e => { const v = e.target.value; if (v.startsWith('/')) { S.filter.q = v.slice(1); renderBody(); } else if (S.filter.q) { S.filter.q = ''; renderBody(); } renderParse(v); },
     onkeydown: async e => {
       if (e.key === 'Escape') { e.target.value = ''; S.filter.q = ''; renderParse(''); renderBody(); e.target.blur(); }
@@ -231,13 +230,9 @@ function topBar() {
     }});
   return h('header', {class: 'top'},
     h('h1', {text: 'todo'}),
-    h('span', {class: 'k kbd', text: '⌘K'}),
     h('div', {class: 'cmd'}, input),
     h('div', {class: 'parse k', id: 'parse'}),
-    h('div', {class: 'stats k'},
-      h('span', {text: `${st.open} open`}),
-      h('span', {text: `${st.doneWeek} done this week`, style: {color: 'var(--green)'}}),
-      st.overdue ? h('span', {text: `${st.overdue} overdue`, style: {color: 'var(--red)'}}) : null));
+    h('button', {class: 'help', type: 'button', text: '?', 'aria-label': 'Keys and account', onclick: help}));
 }
 function renderParse(v) {
   const el = $('#parse'); if (!el) return;
@@ -257,7 +252,7 @@ function filters() {
   return h('nav', {class: 'filters', 'aria-label': 'Filters'},
     chip(`all ${o.length}`, !f.project && !f.quick && !f.agent && !f.overdue, () => Object.assign(f, {project: null, quick: false, agent: false, overdue: false})),
     Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([p, n]) => chip(`${p} ${n}`, f.project === p, () => { f.project = f.project === p ? null : p; }, projColor(p))),
-    chip(`⚡ quick wins ${o.filter(c => c.effort && c.effort <= 15).length}`, f.quick, () => { f.quick = !f.quick; }),
+    chip(`quick ${o.filter(c => c.effort && c.effort <= 15).length}`, f.quick, () => { f.quick = !f.quick; }),
     o.some(c => c.source === 'agent') ? chip(`agent ${o.filter(c => c.source === 'agent').length}`, f.agent, () => { f.agent = !f.agent; }) : null,
     stats().overdue ? chip(`overdue ${stats().overdue}`, f.overdue, () => { f.overdue = !f.overdue; }) : null);
 }
@@ -270,19 +265,27 @@ function boardView() {
     const sec = h('section', {class: `col${isToday ? ' today' : ''}`, 'data-col': col.id, 'aria-label': col.name});
     const eff = sumEffort(xs.filter(c => c.column !== 'done'));
     sec.append(h('h2', {class: 'hd'}, col.name, h('span', {class: 'k', text: col.limit ? `${xs.length}/${col.limit}` : String(xs.length), style: isToday ? {color: 'var(--acc2)'} : null}),
-      h('span', {class: 'k r', text: col.id === 'inbox' ? 'sort fri' : (eff ? '~' + effortTxt(eff) : '') + (isToday && doneToday() ? ` · ${doneToday()} done` : '')})));
+      h('span', {class: 'k r', text: (eff ? '~' + effortTxt(eff) : '') + (isToday && doneToday() ? ` · ${doneToday()} done` : '')})));
     for (const c of xs) sec.append(cardEl(c, col.id));
     if (isToday && col.limit) {
       const sug = suggestion();
-      for (let i = xs.length; i < col.limit; i++) sec.append(h('div', {class: 'slot k', text: i === xs.length && sug ? `drop here · t · try: ${sug.title}` : 'drop here · t'}));
+      for (let i = xs.length; i < col.limit; i++) sec.append(h('div', {class: 'slot', 'aria-hidden': 'true'}));
     }
     return sec;
   });
   return h('main', {class: 'board'}, cols);
 }
-function footer() {
-  return h('footer', {class: 'foot k'}, ['j/k ↕', '←/→ column', 'h/l move', 't today', 'w week', 'z waiting', 'x done', 'e edit', '⌫ drop', 'u undo', '/ search'].map(t => h('span', {text: t})),
-    h('button', {class: 'k', type: 'button', text: 'sign out', style: {marginLeft: 'auto', background: 'none', border: 0}, onclick: () => { LS.del('todo.token'); S.token = null; render(); }}));
+function help() {
+  const keys = [['⌘K or n', 'add'], ['/', 'search'], ['j k', 'select'], ['← →', 'other column'], ['h l', 'move card'], ['t w i z x', 'today, week, inbox, waiting, done'], ['e', 'edit'], ['⌫', 'drop'], ['u', 'undo']];
+  const close = () => scrim.remove();
+  const sheet = h('div', {class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Keys and account'},
+    mq.matches ? null : h('dl', {class: 'keys'}, keys.map(([k, v]) => [h('dt', {text: k}), h('dd', {text: v})])),
+    h('div', {class: 'acts'},
+      h('button', {class: 'btn', type: 'button', text: 'Add passkey', onclick: async () => { try { await registerPasskey(); toast('Passkey added'); close(); } catch (e) { toast(e.message); } }}),
+      h('button', {class: 'btn', type: 'button', text: 'Sign out', onclick: async () => { await api('POST', '/api/auth/logout', {}).catch(() => {}); close(); S.auth = {registered: true, signed_in: false}; S.board = null; render(); }})));
+  const scrim = h('div', {class: 'scrim', onclick: e => { if (e.target === scrim) close(); }, onkeydown: e => { if (e.key === 'Escape') close(); }}, sheet);
+  document.body.append(scrim);
+  sheet.querySelector('button').focus();
 }
 
 // ---------- phone list
@@ -305,7 +308,6 @@ function listView() {
     const limit = id === 'inbox' && !S.more.inboxAll ? 5 : Infinity;
     xs.slice(0, limit).forEach(c => g.append(rowEl(c, id)));
     if (xs.length > limit) g.append(h('button', {class: 'more k', type: 'button', text: `+${xs.length - limit} more`, onclick: () => { S.more.inboxAll = true; renderBody(); }}));
-    if (isToday && !xs.length) g.append(h('div', {class: 'slot k', text: 'Nothing yet. Tap a card below → Today.'}));
     return g;
   });
   return h('main', {class: 'list'}, groups);
@@ -315,12 +317,12 @@ function rowEl(c, colId) {
   let right = dueTag(c);
   if (!right && c.source === 'agent') right = h('span', {class: 'p', text: 'agent', style: {color: 'var(--mint)', background: 'var(--mintbg)'}});
   if (!right && colId === 'inbox') { const a = daysSince(c.created); if (a >= 7) right = h('span', {class: 'k', text: `${a}d`, style: a >= 14 ? {color: 'var(--warm)'} : null}); }
-  if (!right && c.effort) right = h('span', {class: 'k', text: c.effort <= 15 ? '⚡' : '~' + effortTxt(c.effort)});
+  if (!right && c.effort) right = h('span', {class: 'k', text: '~' + effortTxt(c.effort)});
   return h('button', {class: `row${colId === 'waiting' ? ' wait' : ''}${colId === 'done' ? ' done' : ''}${overdue ? ' overdue' : ''}`, type: 'button', onclick: () => edit(c.id)},
     h('span', {class: 'dot', style: {background: c.project ? projColor(c.project) : 'transparent'}}), h('span', {class: 't', text: c.title}), right);
 }
 function dock() {
-  const input = h('input', {id: 'cmdm', placeholder: 'new card…', autocomplete: 'off', enterkeyhint: 'done',
+  const input = h('input', {id: 'cmdm', placeholder: 'Add a card', autocomplete: 'off', enterkeyhint: 'done',
     onkeydown: async e => { if (e.key === 'Enter' && await addCard(e.target.value)) e.target.value = ''; }});
   const recent = [...new Set(S.board.cards.slice().sort((a, b) => b.updated.localeCompare(a.updated)).map(c => c.project).filter(Boolean))].slice(0, 2);
   const tokens = ['@today', '@week', '!tom', ...recent.map(p => '#' + p), '~15m'];
@@ -358,7 +360,6 @@ function edit(id) {
     field('Note', h('textarea', {value: c.note || '', onchange: e => save({note: e.target.value || null})})),
     field('Checklist', cl),
     h('datalist', {id: 'projects'}, Object.keys(S.board.projects || {}).map(p => h('option', {value: p}))),
-    h('p', {class: 'k', style: {margin: 0}, text: `${c.source === 'agent' ? 'added by an agent' : 'added by you'} · ${new Date(c.created).toLocaleDateString()}`}),
     h('div', {class: 'acts'},
       h('div', {style: {display: 'flex', gap: '8px'}},
         h('button', {class: 'btn', type: 'button', text: 'Drop', title: 'Hide without deleting', onclick: async () => { await patch(id, {column: 'dropped'}); close(); }}),
@@ -435,6 +436,7 @@ addEventListener('keydown', e => {
   else if ((k === 'e' || k === 'Enter') && S.sel) { e.preventDefault(); edit(S.sel); }
   else if ((k === 'Backspace' || k === 'Delete') && S.sel) moveTo('dropped');
   else if (k === 'u') undo();
+  else if (k === '?') help();
   else if (k === 'Escape') { S.sel = null; Object.assign(S.filter, {project: null, quick: false, agent: false, overdue: false, q: ''}); render(); }
 });
 
@@ -449,12 +451,34 @@ function toast(msg, withUndo) {
 function closeToast() { clearTimeout(toastTimer); $('#toast')?.remove(); }
 
 // ---------- login & render
+const buf = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function registerPasskey(setup) {
+  const o = await api('POST', '/api/auth/register/begin', setup ? {setup} : {});
+  const cred = await navigator.credentials.create({publicKey: {...o, challenge: buf(o.challenge), user: {...o.user, id: buf(o.user.id)},
+    excludeCredentials: o.excludeCredentials.map(c => ({...c, id: buf(c.id)}))}});
+  await api('POST', '/api/auth/register/finish', {credential: {id: cred.id, clientDataJSON: b64(cred.response.clientDataJSON), attestationObject: b64(cred.response.attestationObject)}});
+}
+async function loginPasskey() {
+  const o = await api('POST', '/api/auth/login/begin', {});
+  const cred = await navigator.credentials.get({publicKey: {...o, challenge: buf(o.challenge)}});
+  await api('POST', '/api/auth/login/finish', {credential: {id: cred.id, clientDataJSON: b64(cred.response.clientDataJSON),
+    authenticatorData: b64(cred.response.authenticatorData), signature: b64(cred.response.signature)}});
+}
 function loginView() {
-  const inp = h('input', {type: 'password', placeholder: 'owner token', autocomplete: 'current-password', 'aria-label': 'Token'});
-  const go = async () => { S.token = inp.value.trim(); S.rev = null; try { await refresh(); if (S.token) LS.set('todo.token', S.token); } catch {} };
+  const first = !S.auth.registered;
+  const code = first ? h('input', {type: 'password', placeholder: 'Setup code', autocomplete: 'off', 'aria-label': 'Setup code'}) : null;
+  const msg = h('p', {class: 'k', role: 'alert', style: {color: 'var(--red)', margin: 0, minHeight: '14px'}});
+  const go = async () => {
+    msg.textContent = '';
+    try {
+      if (first) await registerPasskey(code.value.trim()); else await loginPasskey();
+      S.auth = {registered: true, signed_in: true}; S.rev = null; await refresh();
+    } catch (e) { msg.textContent = e.name === 'NotAllowedError' ? 'Cancelled' : e.message; }
+  };
   return h('form', {class: 'login', onsubmit: e => { e.preventDefault(); go(); }},
-    h('h1', {text: 'todo', style: {margin: 0, fontSize: '22px'}}), h('p', {class: 'k', text: 'Paste the owner token from the server (TODO_OWNER_TOKEN). It stays on this device.'}), inp,
-    h('button', {class: 'btn pri', type: 'submit', text: 'Open'}));
+    h('h1', {text: 'todo'}), code,
+    h('button', {class: 'btn pri', type: 'submit', text: first ? 'Create passkey' : 'Sign in with passkey'}), msg);
 }
 function renderBody() {
   const app = $('#app');
@@ -469,18 +493,21 @@ function renderBody() {
 }
 function render() {
   const app = $('#app');
-  if (!S.token) { app.replaceChildren(loginView()); return; }
-  if (!S.board) { app.replaceChildren(h('p', {class: 'k', text: 'loading…', style: {margin: 'auto'}})); return; }
+  if (!S.auth) { app.replaceChildren(); return; }
+  if (!S.auth.signed_in) { if (!app.querySelector('.login')) app.replaceChildren(loginView()); return; }
+  if (!S.board) { app.replaceChildren(h('div')); return; }
   if (app.querySelector('main') && app.dataset.mode === (mq.matches ? 'm' : 'd')) {
     // keep the input (and its focus/text) alive; refresh the rest
-    const top = app.querySelector('.top'); top.querySelector('.stats')?.replaceWith(topBar().querySelector('.stats'));
     return renderBody();
   }
   app.dataset.mode = mq.matches ? 'm' : 'd';
-  app.replaceChildren(topBar(), filters(), ...(mq.matches ? [listView(), dock()] : [boardView(), footer()]));
+  app.replaceChildren(topBar(), filters(), ...(mq.matches ? [listView(), dock()] : [boardView()]));
 }
 mq.addEventListener('change', () => { $('#app').dataset.mode = ''; render(); });
 addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && refresh());
 setInterval(refresh, 20000);
-render(); refresh();
+(async () => {
+  try { S.auth = await api('GET', '/api/auth'); } catch { S.auth = {registered: true, signed_in: false}; }
+  render(); refresh();
+})();

@@ -4,10 +4,12 @@ A tiny, fast personal kanban for one person (and their AI agents).
 Five columns (Inbox → This week → Today → Waiting → Done), Today capped at 3, one quick-add bar that understands
 `@column !date #project ~effort`. Board on desktop, a grouped list on the phone, installable to the home screen.
 
-- **Small:** one Python file, no dependencies (standard library only); one HTML, one CSS and one JS file, no build step.
-  About 40 KB of code plus two self-hosted fonts.
+- **Small:** two Python files, no dependencies (standard library only); one HTML, one CSS and one JS file, no build step.
+  About 40 KB of code plus one self-hosted font.
 - **Your data stays yours:** cards live in one JSON file on your server, outside the repo, with a daily snapshot (30 kept).
-- **Agents welcome:** a second token lets scripts add cards to Inbox and mark cards Done. Nothing else.
+- **Passkey sign-in:** no passwords. The first visit registers a passkey (Face ID / Touch ID; synced passkeys
+  work on all your devices). More can be added from the `?` menu while signed in.
+- **Agents welcome:** a token lets scripts add cards to Inbox and mark cards Done. Nothing else.
 
 ## Use it
 
@@ -16,22 +18,24 @@ Five columns (Inbox → This week → Today → Waiting → Done), Today capped 
 | `@today` `@week` `@wait` `@done` | column (any prefix of a column's id or name) |
 | `!mon` `!tom` `!today` `!+3d` `!+1w` `!7/12` `!2026-12-07` | due date |
 | `#lpm` | project (gets a colour) |
-| `~15m` `~2h` `~1h30` | effort; 15 minutes or less counts as a ⚡ quick win |
+| `~15m` `~2h` `~1h30` | effort; 15 minutes or less counts as a quick win |
 | `/text` | search |
 
-Keys (desktop): `j`/`k` select · `←`/`→` other column · `h`/`l` move the card · `t` today · `w` week · `i` inbox ·
-`z` waiting · `x` done · `e` edit · `⌫` drop (hidden, not deleted) · `u` undo · `⌘K` add · `Esc` clear.
+Keys (desktop, `?` lists them): `j`/`k` select · `←`/`→` other column · `h`/`l` move the card · `t` today · `w` week ·
+`i` inbox · `z` waiting · `x` done · `e` edit · `⌫` drop (hidden, not deleted) · `u` undo · `⌘K` add · `Esc` clear.
 Drag cards with the mouse. On the phone, tap a card to move or edit it.
 
 What the board shows you: overdue and near due dates, days in Inbox (warm after 2 weeks), "day N" in Today, days
-spent waiting (nudge after 10), checklist progress, effort totals per column, and what you finished this week.
+spent waiting (red after 10), checklist progress, effort totals per column, and what you finished this week.
 
 ## Run locally
 
 ```sh
-TODO_OWNER_TOKEN=dev python3 server.py      # http://127.0.0.1:8787, data in ./data/
-python3 -m unittest discover tests
+TODO_OWNER_TOKEN=dev python3 server.py      # http://localhost:8787, data in ./data/
+python3 -m unittest discover tests     # includes a full passkey ceremony against a software authenticator
 ```
+
+Passkeys need a secure origin: `http://localhost` works, `http://127.0.0.1` does not in every browser.
 
 ## Deploy (pull-based, from `main`)
 
@@ -57,16 +61,18 @@ todo.example.com {
 ```nginx
 server {
     server_name todo.example.com;
-    location / { proxy_pass http://127.0.0.1:8787; proxy_set_header Host $host; }
+    location / { proxy_pass http://127.0.0.1:8787; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto $scheme; }
     # listen 443 ssl; + certificates (certbot --nginx)
 }
 ```
 
-Open the site, paste `TODO_OWNER_TOKEN`, and on the phone use Share → Add to Home Screen.
+Open the site, enter `TODO_OWNER_TOKEN` as the setup code, and create your passkey. The setup code works only
+until the first passkey exists. On the phone, use Share → Add to Home Screen.
 
 ## API
 
-All calls take `Authorization: Bearer <token>`.
+The web app uses a passkey session cookie. Scripts use `Authorization: Bearer <token>`: `TODO_OWNER_TOKEN` (full
+access) or `TODO_AGENT_TOKEN`.
 
 | Call | Owner | Agent |
 |---|---|---|

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """todo — a tiny personal kanban server. Standard library only.
 
-Serves public/ and a JSON API backed by one file. Two tokens:
-  TODO_OWNER_TOKEN  full access (the web app)
-  TODO_AGENT_TOKEN  may only add cards to Inbox and mark cards Done
+Serves public/ and a JSON API backed by one file.
+  You sign in with a passkey. The first passkey is registered with TODO_OWNER_TOKEN as a one-time
+  setup code; after that, new passkeys can only be added while signed in.
+  TODO_OWNER_TOKEN  also works as a Bearer token for scripts (full access)
+  TODO_AGENT_TOKEN  Bearer token that may only add cards to Inbox and mark cards Done
 
-Env: TODO_DATA (default ./data/board.json), TODO_HOST (127.0.0.1), TODO_PORT (8787)
+Env: TODO_DATA (default ./data/board.json), TODO_HOST (127.0.0.1), TODO_PORT (8787),
+     TODO_ORIGIN (e.g. https://todo.example.com; default: taken from the request)
 """
 import datetime as dt
+import hashlib
+import time
 import hmac
 import json
 import mimetypes
@@ -22,11 +27,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import webauthn as wa
+
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "public"
 DATA = Path(os.environ.get("TODO_DATA", ROOT / "data" / "board.json"))
 OWNER = os.environ.get("TODO_OWNER_TOKEN", "")
 AGENT = os.environ.get("TODO_AGENT_TOKEN", "")
+ORIGIN = os.environ.get("TODO_ORIGIN", "").rstrip("/")
+AUTH = DATA.with_name("auth.json")
+SESSION_DAYS = 180
+CHALLENGES = {}  # challenge -> (kind, expires)
 
 DEFAULT_COLUMNS = [
     {"id": "inbox", "name": "Inbox", "limit": None},
@@ -54,6 +65,42 @@ def load():
     if DATA.exists():
         return json.loads(DATA.read_text(encoding="utf-8"))
     return {"rev": 0, "columns": DEFAULT_COLUMNS, "projects": {}, "cards": []}
+
+
+def load_auth():
+    if AUTH.exists():
+        return json.loads(AUTH.read_text(encoding="utf-8"))
+    return {"credentials": [], "sessions": {}}
+
+
+def save_auth(a):
+    t = time.time()
+    a["sessions"] = {k: v for k, v in a["sessions"].items() if v > t}
+    AUTH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = AUTH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(a, indent=1), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, AUTH)
+
+
+def new_challenge(kind):
+    t = time.time()
+    for k in [k for k, (_, exp) in CHALLENGES.items() if exp < t]:
+        del CHALLENGES[k]
+    c = wa.b64e(secrets.token_bytes(32))
+    CHALLENGES[c] = (kind, t + 300)
+    return c
+
+
+def take_challenge(kind, client_data_b64):
+    try:
+        c = json.loads(wa.b64d(client_data_b64)).get("challenge", "")
+    except (ValueError, TypeError):
+        raise wa.AuthError("bad request")
+    k, exp = CHALLENGES.pop(c, (None, 0))
+    if k != kind or exp < time.time():
+        raise wa.AuthError("challenge expired, try again")
+    return c
 
 
 def save(board):
@@ -136,7 +183,83 @@ class Handler(BaseHTTPRequestHandler):
             return "owner"
         if AGENT and tok and hmac.compare_digest(tok, AGENT):
             return "agent"
+        sid = self.cookie("todo_s")
+        if sid and load_auth()["sessions"].get(hashlib.sha256(sid.encode()).hexdigest(), 0) > time.time():
+            # cookie auth: writes need a custom header, which other sites cannot send (CSRF)
+            if self.command != "GET" and self.headers.get("X-Todo") != "1":
+                return None
+            return "owner"
         return None
+
+    def cookie(self, name):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return None
+
+    def origin(self):
+        if ORIGIN:
+            return ORIGIN
+        proto = self.headers.get("X-Forwarded-Proto", "http")
+        return f"{proto}://{self.headers.get('Host', 'localhost')}"
+
+    def rp_id(self):
+        return urlparse(self.origin()).hostname
+
+    def start_session(self, a):
+        sid = secrets.token_urlsafe(32)
+        a["sessions"][hashlib.sha256(sid.encode()).hexdigest()] = time.time() + SESSION_DAYS * 86400
+        save_auth(a)
+        return f"todo_s={sid}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"
+
+    def auth_api(self, method, path):
+        a = load_auth()
+        signed_in = self.role() == "owner"
+        if method == "GET" and path == "/api/auth":
+            return self.send_json({"registered": bool(a["credentials"]), "signed_in": signed_in})
+        if method != "POST":
+            return self.err(404, "not found")
+        data = self.body()
+        rp = {"id": self.rp_id(), "name": "todo"}
+        if path == "/api/auth/register/begin":
+            if a["credentials"] and not signed_in:
+                return self.err(403, "sign in first")
+            if not a["credentials"] and not (OWNER and hmac.compare_digest(str(data.get("setup", "")), OWNER)):
+                time.sleep(1)
+                return self.err(403, "wrong setup code")
+            return self.send_json({
+                "challenge": new_challenge("create"), "rp": rp,
+                "user": {"id": wa.b64e(b"todo-owner"), "name": "todo", "displayName": "todo"},
+                "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+                "authenticatorSelection": {"residentKey": "required", "userVerification": "preferred"},
+                "excludeCredentials": [{"type": "public-key", "id": c["id"]} for c in a["credentials"]],
+                "attestation": "none", "timeout": 120000})
+        if path == "/api/auth/register/finish":
+            cred = data.get("credential") or {}
+            ch = take_challenge("create", cred.get("clientDataJSON", ""))
+            c = wa.verify_registration(cred, ch, self.origin(), self.rp_id())
+            c["created"] = now()
+            a["credentials"].append(c)
+            return self.send_json({"ok": True}, extra={"Set-Cookie": self.start_session(a)})
+        if path == "/api/auth/login/begin":
+            return self.send_json({"challenge": new_challenge("get"), "rpId": self.rp_id(),
+                                   "allowCredentials": [], "userVerification": "preferred", "timeout": 120000})
+        if path == "/api/auth/login/finish":
+            cred = data.get("credential") or {}
+            ch = take_challenge("get", cred.get("clientDataJSON", ""))
+            stored = next((c for c in a["credentials"] if c["id"] == cred.get("id")), None)
+            if not stored:
+                raise wa.AuthError("unknown passkey")
+            stored["count"] = wa.verify_login(cred, stored, ch, self.origin(), self.rp_id())
+            return self.send_json({"ok": True}, extra={"Set-Cookie": self.start_session(a)})
+        if path == "/api/auth/logout":
+            sid = self.cookie("todo_s")
+            if sid:
+                a["sessions"].pop(hashlib.sha256(sid.encode()).hexdigest(), None)
+                save_auth(a)
+            return self.send_json({"ok": True}, extra={"Set-Cookie": "todo_s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"})
+        return self.err(404, "not found")
 
     def send_json(self, obj, code=200, extra=None):
         body = json.dumps(obj, ensure_ascii=False).encode()
@@ -194,9 +317,17 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, method, path):
         if path == "/api/health":
             return self.send_json({"ok": True})
+        if path == "/api/auth" or path.startswith("/api/auth/"):
+            try:
+                with LOCK:
+                    return self.auth_api(method, path)
+            except wa.AuthError as e:
+                return self.err(403, str(e))
+            except (ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError):
+                return self.err(400, "bad request")
         role = self.role()
         if not role:
-            return self.err(401, "token required")
+            return self.err(401, "sign in required")
         try:
             with LOCK:
                 board = load()
@@ -274,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     if not OWNER:
-        sys.exit("Set TODO_OWNER_TOKEN (and optionally TODO_AGENT_TOKEN).")
+        sys.exit("Set TODO_OWNER_TOKEN (setup code for the first passkey; also a script token).")
     host = os.environ.get("TODO_HOST", "127.0.0.1")
     port = int(os.environ.get("TODO_PORT", "8787"))
     print(f"todo on http://{host}:{port}  data={DATA}", flush=True)
