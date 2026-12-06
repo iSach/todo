@@ -77,9 +77,8 @@ class Passkey(unittest.TestCase):
     def test_flow(self):
         if server.AUTH.exists(): server.AUTH.unlink()
         self.assertEqual(call("GET", "/api/auth")[1], {"registered": False, "signed_in": False})
-        self.assertEqual(call("POST", "/api/auth/register/begin", {"setup": "wrong"})[0], 403)
         dev = Authenticator()
-        s, opts, _ = call("POST", "/api/auth/register/begin", {"setup": "own"})
+        s, opts, _ = call("POST", "/api/auth/register/begin", {})
         self.assertEqual((s, opts["rp"]["id"]), (200, "127.0.0.1"))
         s, _, ck = call("POST", "/api/auth/register/finish", {"credential": dev.create(opts)})
         self.assertEqual(s, 200); self.assertIn("HttpOnly", ck)
@@ -89,8 +88,8 @@ class Passkey(unittest.TestCase):
         # CSRF: a write without the custom header is refused
         self.assertEqual(call("POST", "/api/cards", {"title": "x"}, cookie=cookie, csrf=False)[0], 401)
         self.assertEqual(call("POST", "/api/cards", {"title": "x"}, cookie=cookie)[0], 201)
-        # once registered, nobody can register without being signed in, setup code or not
-        self.assertEqual(call("POST", "/api/auth/register/begin", {"setup": "own"})[0], 403)
+        # once registered, nobody can add a passkey without being signed in
+        self.assertEqual(call("POST", "/api/auth/register/begin", {})[0], 403)
         # sign out, sign in again
         call("POST", "/api/auth/logout", {}, cookie=cookie)
         self.assertEqual(call("GET", "/api/board", cookie=cookie)[0], 401)

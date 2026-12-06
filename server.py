@@ -2,8 +2,8 @@
 """todo — a tiny personal kanban server. Standard library only.
 
 Serves public/ and a JSON API backed by one file.
-  You sign in with a passkey. The first passkey is registered with TODO_OWNER_TOKEN as a one-time
-  setup code; after that, new passkeys can only be added while signed in.
+  You sign in with a passkey. Whoever opens the site first registers the first passkey;
+  after that, new passkeys can only be added while signed in.
   TODO_OWNER_TOKEN  also works as a Bearer token for scripts (full access)
   TODO_AGENT_TOKEN  Bearer token that may only add cards to Inbox and mark cards Done
 
@@ -225,9 +225,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/register/begin":
             if a["credentials"] and not signed_in:
                 return self.err(403, "sign in first")
-            if not a["credentials"] and not (OWNER and hmac.compare_digest(str(data.get("setup", "")), OWNER)):
-                time.sleep(1)
-                return self.err(403, "wrong setup code")
             return self.send_json({
                 "challenge": new_challenge("create"), "rp": rp,
                 "user": {"id": wa.b64e(b"todo-owner"), "name": "todo", "displayName": "todo"},
@@ -405,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     if not OWNER:
-        sys.exit("Set TODO_OWNER_TOKEN (setup code for the first passkey; also a script token).")
+        sys.exit("Set TODO_OWNER_TOKEN (full-access token for scripts).")
     host = os.environ.get("TODO_HOST", "127.0.0.1")
     port = int(os.environ.get("TODO_PORT", "8787"))
     print(f"todo on http://{host}:{port}  data={DATA}", flush=True)

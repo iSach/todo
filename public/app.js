@@ -453,8 +453,8 @@ function closeToast() { clearTimeout(toastTimer); $('#toast')?.remove(); }
 // ---------- login & render
 const buf = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-async function registerPasskey(setup) {
-  const o = await api('POST', '/api/auth/register/begin', setup ? {setup} : {});
+async function registerPasskey() {
+  const o = await api('POST', '/api/auth/register/begin', {});
   const cred = await navigator.credentials.create({publicKey: {...o, challenge: buf(o.challenge), user: {...o.user, id: buf(o.user.id)},
     excludeCredentials: o.excludeCredentials.map(c => ({...c, id: buf(c.id)}))}});
   await api('POST', '/api/auth/register/finish', {credential: {id: cred.id, clientDataJSON: b64(cred.response.clientDataJSON), attestationObject: b64(cred.response.attestationObject)}});
@@ -467,17 +467,16 @@ async function loginPasskey() {
 }
 function loginView() {
   const first = !S.auth.registered;
-  const code = first ? h('input', {type: 'password', placeholder: 'Setup code', autocomplete: 'off', 'aria-label': 'Setup code'}) : null;
   const msg = h('p', {class: 'k', role: 'alert', style: {color: 'var(--red)', margin: 0, minHeight: '14px'}});
   const go = async () => {
     msg.textContent = '';
     try {
-      if (first) await registerPasskey(code.value.trim()); else await loginPasskey();
+      if (first) await registerPasskey(); else await loginPasskey();
       S.auth = {registered: true, signed_in: true}; S.rev = null; await refresh();
     } catch (e) { msg.textContent = e.name === 'NotAllowedError' ? 'Cancelled' : e.message; }
   };
   return h('form', {class: 'login', onsubmit: e => { e.preventDefault(); go(); }},
-    h('h1', {text: 'todo'}), code,
+    h('h1', {text: 'todo'}),
     h('button', {class: 'btn pri', type: 'submit', text: first ? 'Create passkey' : 'Sign in with passkey'}), msg);
 }
 function renderBody() {

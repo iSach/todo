@@ -66,8 +66,8 @@ server {
 }
 ```
 
-Open the site, enter `TODO_OWNER_TOKEN` as the setup code, and create your passkey. The setup code works only
-until the first passkey exists. On the phone, use Share → Add to Home Screen.
+Open the site right away and create your passkey: whoever opens it first owns it, and after that new passkeys can
+only be added while signed in. On the phone, use Share → Add to Home Screen.
 
 ## API
 
