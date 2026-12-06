@@ -289,25 +289,37 @@ function help() {
 }
 
 // ---------- phone list
+function chevron(open) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'chev' + (open ? ' open' : ''));
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', 'M6 4l4 4-4 4'); s.append(p);
+  return s;
+}
+const PREVIEW = 5;
 function listView() {
   const first = ['today', 'week', 'inbox'];
   const order = [...first, ...S.board.columns.map(c => c.id).filter(id => !first.includes(id))];
-  const collapsedByDefault = {waiting: true, done: true};
+  const closedByDefault = {waiting: true, done: true};
   const groups = order.map(id => {
     const col = S.board.columns.find(c => c.id === id); if (!col) return null;
     const xs = cardsIn(id);
     const isToday = id === 'today';
-    const collapsed = S.more[id] === undefined ? collapsedByDefault[id] : !S.more[id];
+    const open = isToday || (S.more[id] === undefined ? !closedByDefault[id] : S.more[id]);
     const eff = sumEffort(xs.filter(c => c.column !== 'done'));
-    const head = h('button', {class: 'hd', type: 'button', style: {background: 'none', border: 0, width: '100%', textAlign: 'left'},
-      onclick: () => { S.more[id] = collapsed; renderBody(); }},
-      col.name, h('span', {class: 'k', text: (col.limit ? `${xs.length}/${col.limit}` : String(xs.length)) + (eff ? ` · ~${effortTxt(eff)}` : '')}),
-      isToday && doneToday() ? h('span', {class: 'k r', text: `${doneToday()} done`, style: {color: 'var(--green)'}}) : null);
-    const g = h('section', {class: `grp${isToday ? ' today' : ''}`, 'aria-label': col.name}, head);
-    if (collapsed && !isToday) return g;
-    const limit = id === 'inbox' && !S.more.inboxAll ? 5 : Infinity;
-    xs.slice(0, limit).forEach(c => g.append(rowEl(c, id)));
-    if (xs.length > limit) g.append(h('button', {class: 'more k', type: 'button', text: `+${xs.length - limit} more`, onclick: () => { S.more.inboxAll = true; renderBody(); }}));
+    const count = h('span', {class: 'k', text: (col.limit ? `${xs.length}/${col.limit}` : String(xs.length)) + (eff ? ` · ~${effortTxt(eff)}` : '')});
+    const head = isToday
+      ? h('h2', {class: 'hd'}, col.name, count, doneToday() ? h('span', {class: 'k r', text: `${doneToday()} done`, style: {color: 'var(--green)'}}) : null)
+      : h('h2', {class: 'hd'}, h('button', {class: 'hdb', type: 'button', 'aria-expanded': String(open), onclick: () => { S.more[id] = !open; renderBody(); }},
+          chevron(open), col.name, count));
+    const g = h('section', {class: `grp${isToday ? ' today' : ''}${!xs.length && !isToday ? ' empty' : ''}`, 'aria-label': col.name}, head);
+    if (!open) return g;
+    if (isToday && !xs.length) { g.append(h('div', {class: 'slot', 'aria-hidden': 'true'})); return g; }
+    const all = S.more[id + ':all'];
+    const shown = all || xs.length <= PREVIEW + 1 ? xs : xs.slice(0, PREVIEW);
+    shown.forEach(c => g.append(rowEl(c, id)));
+    if (shown.length < xs.length) g.append(h('button', {class: 'more', type: 'button', onclick: () => { S.more[id + ':all'] = true; renderBody(); }}, `Show ${xs.length - shown.length} more`));
+    else if (all && xs.length > PREVIEW + 1) g.append(h('button', {class: 'more', type: 'button', onclick: () => { S.more[id + ':all'] = false; renderBody(); g.scrollIntoView({block: 'start'}); }}, 'Show less'));
     return g;
   });
   return h('main', {class: 'list'}, groups);
@@ -488,7 +500,7 @@ function renderBody() {
   const nu = mq.matches ? listView() : boardView();
   old.replaceWith(nu);
   [...nu.querySelectorAll('.col')].forEach((c, i) => { c.scrollTop = scroll[i] || 0; });
-  nu.scrollTop = scroll[scroll.length - 1] || 0;
+  if (!mq.matches) nu.scrollTop = scroll[scroll.length - 1] || 0;
 }
 function render() {
   const app = $('#app');
@@ -500,7 +512,7 @@ function render() {
     return renderBody();
   }
   app.dataset.mode = mq.matches ? 'm' : 'd';
-  app.replaceChildren(topBar(), filters(), ...(mq.matches ? [listView(), dock()] : [boardView()]));
+  app.replaceChildren(...(mq.matches ? [h('div', {class: 'mhead'}, topBar(), filters()), listView(), dock()] : [topBar(), filters(), boardView()]));
 }
 mq.addEventListener('change', () => { $('#app').dataset.mode = ''; render(); });
 addEventListener('focus', refresh);
